@@ -1,0 +1,5 @@
+build/
+dist/
+*.tar.zst
+zarf-sbom/
+.work/
