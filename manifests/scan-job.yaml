@@ -1,0 +1,46 @@
+# Runs OSV-Scanner fully offline against the sample lockfiles.
+# Exit code 1 means "vulnerabilities found" (OSV-Scanner's contract), so the Job
+# completing with Failed is the expected result for these deliberately old pins.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: osv-offline-scan
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: osv-scanner
+          image: ghcr.io/asucodes/zarf-airgap-osv/osv-scanner-offline:dev
+          args:
+            - scan
+            - source
+            - --offline-vulnerabilities
+            - --no-resolve
+            - -L
+            - /input/requirements.txt
+            - -L
+            - /input/go.mod
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: input
+              mountPath: /input
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: input
+          configMap:
+            name: scan-input
+        - name: tmp
+          emptyDir: {}

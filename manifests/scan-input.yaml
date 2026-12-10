@@ -1,0 +1,15 @@
+# Sample lockfiles to scan. In real use, mount the SBOMs or lockfiles you need to check.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: scan-input
+data:
+  requirements.txt: |
+    django==3.2.0
+    requests==2.19.0
+  go.mod: |
+    module example.com/demo
+
+    go 1.22
+
+    require golang.org/x/net v0.17.0

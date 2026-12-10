@@ -1,0 +1,25 @@
+apiVersion: zarf.dev/v1beta1
+kind: ZarfPackageConfig
+metadata:
+  name: osv-scanner-offline
+  description: OSV-Scanner from its verified upstream release, with an offline vulnerability DB, for air-gapped clusters
+  version: 0.1.0
+
+components:
+  - name: osv-offline-scan
+    description: Offline OSV-Scanner Job and sample lockfiles
+    optional: false
+    images:
+      # Rewritten to name:tag@digest by the release workflow before `zarf package create`.
+      - name: ghcr.io/asucodes/zarf-airgap-osv/osv-scanner-offline:dev
+    manifests:
+      - name: osv-offline-scan
+        namespace: osv-scan
+        files:
+          - manifests/scan-input.yaml
+          - manifests/scan-job.yaml
+
+attachments:
+  readme: README.md
+  upstream-evidence: build/evidence.json
+  upstream-provenance: build/osv-scanner.intoto.jsonl
