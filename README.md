@@ -2,6 +2,10 @@
 
 Deliver [OSV-Scanner](https://github.com/google/osv-scanner) to an air-gapped Kubernetes cluster with [Zarf](https://github.com/zarf-dev/zarf), and keep it verifiable from the upstream release to the running pod.
 
+## Requirements
+
+Zarf v1.1.0. The air-gap test also needs Docker and kind; local builds need `slsa-verifier` and `jq`.
+
 ## How it works
 
 1. **Verify upstream.** `scripts/fetch-upstream.sh` downloads the OSV-Scanner release binary and checks it against the release checksums and its SLSA provenance. It also downloads the offline vulnerability databases and records their hashes.
