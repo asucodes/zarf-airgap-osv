@@ -1,0 +1,111 @@
+# Builds, signs and publishes the image and the Zarf package.
+# Runs only on tag pushes, so the signing identity always ends in the tag that was built.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+env:
+  OSV_SCANNER_VERSION: v2.7.1
+  ZARF_VERSION: v1.1.0
+  SLSA_VERIFIER_VERSION: v2.7.1
+  SLSA_VERIFIER_SHA256: 946dbec729094195e88ef78e1734324a27869f03e2c6bd2f61cbc06bd5350339
+  IMAGE: ghcr.io/${{ github.repository }}/osv-scanner-offline
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write        # create the GitHub release
+      packages: write        # push image and package to GHCR
+      id-token: write        # keyless signing (Fulcio)
+      attestations: write    # image build provenance
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install slsa-verifier and zarf (checksum-pinned)
+        run: |
+          mkdir -p "$HOME/bin" && cd "$HOME/bin"
+          curl -sSfL -o slsa-verifier "https://github.com/slsa-framework/slsa-verifier/releases/download/${SLSA_VERIFIER_VERSION}/slsa-verifier-linux-amd64"
+          echo "${SLSA_VERIFIER_SHA256}  slsa-verifier" | sha256sum -c -
+          curl -sSfL -o zarf "https://github.com/zarf-dev/zarf/releases/download/${ZARF_VERSION}/zarf_${ZARF_VERSION}_Linux_amd64"
+          curl -sSfL -o zarf-checksums.txt "https://github.com/zarf-dev/zarf/releases/download/${ZARF_VERSION}/checksums.txt"
+          grep " zarf_${ZARF_VERSION}_Linux_amd64$" zarf-checksums.txt | sed "s/zarf_${ZARF_VERSION}_Linux_amd64/zarf/" | sha256sum -c -
+          chmod +x slsa-verifier zarf
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch and verify upstream OSV-Scanner release
+        run: ./scripts/fetch-upstream.sh "$OSV_SCANNER_VERSION"
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: image/Dockerfile
+          push: true
+          tags: ${{ env.IMAGE }}:${{ github.ref_name }}
+          provenance: false
+
+      - name: Attest image build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign image (keyless)
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"
+
+      - name: Pin the image by digest in the package
+        env:
+          REF: ${{ env.IMAGE }}:${{ github.ref_name }}@${{ steps.build.outputs.digest }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          zarf tools yq -i '.components[0].images[0].name = strenv(REF)' zarf.yaml
+          zarf tools yq -i '.metadata.version = (strenv(VERSION) | sub("^v"; ""))' zarf.yaml
+          zarf tools yq -i '.spec.template.spec.containers[0].image = strenv(REF)' manifests/scan-job.yaml
+          git diff --stat
+
+      - name: Create and sign the Zarf package (keyless)
+        run: |
+          mkdir -p dist
+          zarf package create . --confirm --output dist --no-color
+          zarf package sign dist/*.tar.zst --keyless --confirm --no-color
+
+      - name: Verify what we just signed (same command consumers run)
+        run: |
+          zarf package verify dist/*.tar.zst \
+            --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" --no-color
+
+      - name: Publish package to GHCR and attach to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          zarf package publish dist/*.tar.zst "oci://ghcr.io/${GITHUB_REPOSITORY}/packages" --no-color
+          (cd dist && sha256sum *.tar.zst > SHA256SUMS)
+          cp build/evidence.json dist/upstream-evidence.json
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+            --notes "Verify: see README.md#verify. Signed by .github/workflows/release.yml@${GITHUB_REF}."
